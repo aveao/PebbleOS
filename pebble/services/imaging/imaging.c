@@ -19,6 +19,7 @@
 #include <applib/graphics/gtypes.h>
 #include <kernel/event_loop.h>
 #include <pebble/services/imaging.h>
+#include <uzlib.h>
 
 PBL_LOG_MODULE_DEFINE(service_imaging, DEFAULT_LOG_LEVEL);
 
@@ -46,10 +47,11 @@ static struct pbl_pp_session *s_latched_session;
 typedef struct {
   bool active;
   uint8_t token;
-  uint32_t total_bytes;
+  uint32_t total_bytes; // bytes to receive over the wire
   uint32_t received_bytes;
   uint64_t last_chunk_ms;
   GBitmap *bitmap;
+  uint8_t *deflated; // the compressed stream, inflated into the bitmap on the last chunk
 } Reassembly;
 
 // One per type, so that consumers can fetch at the same time
@@ -72,6 +74,7 @@ void imaging_image_destroy(GBitmap *bitmap) {
 static void prv_rx_reset(uint8_t type) {
   if (type < PBL_ARRAY_SIZE(s_rx)) {
     imaging_image_destroy(s_rx[type].bitmap);
+    pbl_scratch_free(s_rx[type].deflated);
     s_rx[type] = (Reassembly){};
   }
 }
@@ -179,6 +182,17 @@ bool imaging_is_type_supported(ImagingImageType image_type) {
   return !latched;
 }
 
+static bool prv_format_is_deflate(ImagingFormat format) {
+  return format == ImagingFormat4BitPaletteDeflate;
+}
+
+//! The format to ask for on the wire. The watch can inflate, so request the compressed encoding
+//! wherever one exists; a phone predating it ignores the field and answers uncompressed, which the
+//! response header still describes.
+static ImagingFormat prv_requested_format(ImagingFormat format) {
+  return (format == ImagingFormat4BitPalette) ? ImagingFormat4BitPaletteDeflate : format;
+}
+
 bool imaging_request_album_art(uint8_t token, ImagingFormat format, uint16_t width, uint16_t height,
                                const char *title, const char *artist) {
   if (!imaging_is_type_supported(ImagingImageTypeAlbumArt)) {
@@ -192,7 +206,7 @@ bool imaging_request_album_art(uint8_t token, ImagingFormat format, uint16_t wid
   hdr->cmd = ImagingCmdIDRequest;
   hdr->token = token;
   hdr->image_type = ImagingImageTypeAlbumArt;
-  hdr->format = format;
+  hdr->format = prv_requested_format(format);
   hdr->width = width;
   hdr->height = height;
   uint8_t *cursor = payload + sizeof(*hdr);
@@ -219,7 +233,7 @@ bool imaging_request_notification_image(uint8_t token, ImagingFormat format, uin
   hdr->cmd = ImagingCmdIDRequest;
   hdr->token = token;
   hdr->image_type = ImagingImageTypeNotification;
-  hdr->format = format;
+  hdr->format = prv_requested_format(format);
   hdr->width = width;
   hdr->height = height;
   memcpy(payload + sizeof(*hdr), item_id, UUID_SIZE);
@@ -235,6 +249,7 @@ static uint16_t prv_gbitmap_format_for(ImagingFormat format, GBitmapFormat *out)
       *out = GBitmapFormat8Bit;
       return 0; // no palette
     case ImagingFormat4BitPalette:
+    case ImagingFormat4BitPaletteDeflate:
       *out = GBitmapFormat4BitPalette;
       return IMAGING_PALETTE_ENTRIES;
     case ImagingFormat1Bit:
@@ -242,6 +257,25 @@ static uint16_t prv_gbitmap_format_for(ImagingFormat format, GBitmapFormat *out)
       *out = GBitmapFormat1Bit;
       return 0;
   }
+}
+
+// Inflates the received stream into the bitmap, which must come out exactly full
+static bool prv_inflate(const Reassembly *rx) {
+  TINF_DATA *d = pbl_scratch_zalloc(sizeof(*d));
+  if (!d) {
+    return false;
+  }
+  uint8_t *pixels = (uint8_t *)rx->bitmap->addr;
+  uzlib_uncompress_init(d, nullptr, 0);
+  d->source = rx->deflated;
+  d->source_limit = rx->deflated + rx->total_bytes;
+  d->source_read_cb = nullptr;
+  d->dest_start = pixels;
+  d->dest = pixels;
+  d->dest_limit = pixels + (size_t)rx->bitmap->row_size_bytes * rx->bitmap->bounds.size.h;
+  const bool ok = (uzlib_uncompress(d) >= 0) && (d->dest == d->dest_limit);
+  pbl_scratch_free(d);
+  return ok;
 }
 
 void imaging_protocol_msg_callback(struct pbl_pp_session *session, const uint8_t *msg,
@@ -307,11 +341,31 @@ void imaging_protocol_msg_callback(struct pbl_pp_session *session, const uint8_t
       prv_drop(type, hdr->token, length, "short palette");
       return;
     }
+    const uint8_t *palette = cursor;
+    cursor += palette_count;
+
     const uint16_t row_size = gbitmap_format_get_row_size_bytes(width, gformat);
     const uint32_t total = (uint32_t)row_size * height;
     if (total == 0 || total > IMAGING_MAX_BYTES) {
       prv_drop(type, hdr->token, total, "invalid image size");
       return;
+    }
+    // A deflated stream declares its own length; the pixel count above is what it inflates to.
+    uint32_t transfer = total;
+    if (prv_format_is_deflate(format)) {
+      if ((size_t)(msg_end - cursor) < sizeof(transfer)) {
+        prv_drop(type, hdr->token, length, "short deflate header");
+        return;
+      }
+      transfer = pbl_get_le32(cursor);
+      cursor += sizeof(transfer);
+      // The phone sends the pixels uncompressed whenever deflating them doesn't pay, so a stream
+      // that isn't smaller is malformed. Rejecting it also bounds the peak of holding the
+      // compressed and inflated buffers at once.
+      if (transfer == 0 || transfer >= total) {
+        prv_drop(type, hdr->token, transfer, "invalid deflate size");
+        return;
+      }
     }
 
     ImagingWillReceiveHandler will_receive =
@@ -325,6 +379,13 @@ void imaging_protocol_msg_callback(struct pbl_pp_session *session, const uint8_t
       prv_drop(type, hdr->token, total, "image allocation failed");
       return;
     }
+    if (prv_format_is_deflate(format)) {
+      rx->deflated = pbl_scratch_zalloc(transfer);
+      if (!rx->deflated) {
+        prv_drop(type, hdr->token, transfer, "deflate allocation failed");
+        return;
+      }
+    }
     *rx->bitmap = (GBitmap){
       .addr = (uint8_t *)rx->bitmap + PIXELS_OFFSET,
       .row_size_bytes = row_size,
@@ -335,13 +396,12 @@ void imaging_protocol_msg_callback(struct pbl_pp_session *session, const uint8_t
     if (max_palette > 0) {
       rx->bitmap->palette = (GColor *)((uint8_t *)rx->bitmap + PALETTE_OFFSET);
       for (uint8_t i = 0; i < palette_count; ++i) {
-        rx->bitmap->palette[i] = (GColor){.argb = cursor[i]};
+        rx->bitmap->palette[i] = (GColor){.argb = palette[i]};
       }
-      cursor += palette_count;
     }
     rx->active = true;
     rx->token = hdr->token;
-    rx->total_bytes = total;
+    rx->total_bytes = transfer;
     rx->received_bytes = 0;
   }
 
@@ -361,7 +421,8 @@ void imaging_protocol_msg_callback(struct pbl_pp_session *session, const uint8_t
     prv_drop(type, rx->token, rx->total_bytes, "invalid chunk");
     return;
   }
-  memcpy((uint8_t *)rx->bitmap->addr + hdr->offset, cursor, hdr->chunk_len);
+  uint8_t *dest = rx->deflated ? rx->deflated : (uint8_t *)rx->bitmap->addr;
+  memcpy(dest + hdr->offset, cursor, hdr->chunk_len);
   rx->received_bytes += hdr->chunk_len;
   rx->last_chunk_ms = pbl_uptime_ms();
   if (!(hdr->flags & ImagingResponseFlagLast)) {
@@ -371,6 +432,10 @@ void imaging_protocol_msg_callback(struct pbl_pp_session *session, const uint8_t
   if (hdr->flags & ImagingResponseFlagLast) {
     if (rx->received_bytes != rx->total_bytes) {
       prv_drop(type, rx->token, rx->total_bytes, "incomplete image");
+      return;
+    }
+    if (rx->deflated && !prv_inflate(rx)) {
+      prv_drop(type, rx->token, rx->total_bytes, "inflate failed");
       return;
     }
     // Ownership of the image moves to the handler
