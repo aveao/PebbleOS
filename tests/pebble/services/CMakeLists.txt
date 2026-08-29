@@ -122,6 +122,9 @@ pbl_clar_test(test_imaging
   SOURCES
     tests/fakes/fake_session.c
     pebble/services/imaging/imaging.c
+    third_party/uzlib/uzlib/src/tinflate.c
+    third_party/uzlib/uzlib/src/adler32.c
+    third_party/uzlib/uzlib/src/crc32.c
 )
 
 pbl_clar_test(test_compass_cal
