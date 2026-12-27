@@ -100,7 +100,7 @@ static void prv_update_gateway(void) {
   struct ble_gap_conn_desc desc;
 
   if (s_is_gateway || ble_gap_conn_find(s_conn_handle, &desc) != 0 || !desc.sec_state.encrypted ||
-      !prv_is_bonded(&desc)) {
+      !desc.sec_state.authenticated || !prv_is_bonded(&desc)) {
     return;
   }
 

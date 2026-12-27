@@ -128,6 +128,7 @@ static struct pbl_bt_bond_keys prv_keys(uint8_t id) {
           .rand_num = 0x1000U + id,
           .ltk_present = 1,
           .irk_present = 1,
+          .authenticated = 1,
           .sc = 1,
         },
     .our = {
@@ -136,6 +137,7 @@ static struct pbl_bt_bond_keys prv_keys(uint8_t id) {
       .ediv = (uint16_t)(id + 1U),
       .rand_num = 0x2000U + id,
       .ltk_present = 1,
+      .authenticated = 1,
       .sc = 1,
     },
   };
@@ -197,6 +199,24 @@ void test_bonding__init_keeps_one_bond(void) {
 
   cl_assert_equal_i(s_num_bonds, 1);
   cl_assert_equal_i(pbl_bt_bond_get(&first.peer.peer_addr, nullptr), 0);
+}
+
+void test_bonding__init_deletes_unconfirmed_bonds(void) {
+  struct pbl_bt_bond_keys unconfirmed = prv_keys(1);
+  const struct pbl_bt_bond_keys confirmed = prv_keys(2);
+
+  unconfirmed.peer.authenticated = 0;
+  unconfirmed.our.authenticated = 0;
+
+  pbl_bt_bond_set_keys(&unconfirmed);
+  pbl_bt_bond_set_keys(&confirmed);
+  // Not kept even as the bond the recovery firmware has.
+  pbl_bt_prf_store_set_pairing(&unconfirmed.peer, &unconfirmed.our, "Peer");
+
+  bt_bonding_init();
+
+  cl_assert_equal_i(s_num_bonds, 1);
+  cl_assert_equal_i(pbl_bt_bond_get(&confirmed.peer.peer_addr, nullptr), 0);
 }
 
 void test_bonding__new_bond_replaces_the_others(void) {

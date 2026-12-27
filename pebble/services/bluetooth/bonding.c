@@ -53,6 +53,33 @@ static void prv_delete_others(const ble_addr_t *keep) {
   }
 }
 
+struct unconfirmed {
+  ble_addr_t addrs[MYNEWT_VAL(BLE_STORE_MAX_BONDS)];
+  size_t count;
+};
+
+static void prv_collect_unconfirmed_cb(const struct pbl_bt_bond_info *info, void *user_data) {
+  struct unconfirmed *unconfirmed = user_data;
+  struct pbl_bt_bond_keys keys;
+
+  if (unconfirmed->count < PBL_ARRAY_SIZE(unconfirmed->addrs) &&
+      pbl_bt_bond_get_keys(&info->addr, &keys) == 0 && !keys.peer.authenticated) {
+    unconfirmed->addrs[unconfirmed->count++] = info->addr;
+  }
+}
+
+// An older recovery firmware can bond with a peer that nobody confirmed.
+static void prv_delete_unconfirmed(void) {
+  struct unconfirmed unconfirmed = {};
+
+  pbl_bt_foreach_bond(prv_collect_unconfirmed_cb, &unconfirmed);
+
+  for (size_t i = 0U; i < unconfirmed.count; i++) {
+    PBL_LOG_WRN("Deleting a bond that was not confirmed");
+    (void)pbl_bt_unpair(&unconfirmed.addrs[i]);
+  }
+}
+
 struct first_bond {
   ble_addr_t addr;
   bool found;
@@ -71,6 +98,8 @@ static void prv_first_bond_cb(const struct pbl_bt_bond_info *info, void *user_da
 void bt_bonding_init(void) {
   struct first_bond first = {};
   struct pbl_bt_bond_keys keys;
+
+  prv_delete_unconfirmed();
 
   if (prv_get_prf_pairing(&keys, nullptr) && pbl_bt_bond_get(&keys.peer.peer_addr, nullptr) == 0) {
     prv_delete_others(&keys.peer.peer_addr);
