@@ -129,6 +129,9 @@ pbl_clar_test(test_imaging
     tests/fakes/fake_session.c
     pebble/services/imaging/imaging.c
     kernel/scratch.c
+    third_party/uzlib/uzlib/src/tinflate.c
+    third_party/uzlib/uzlib/src/adler32.c
+    third_party/uzlib/uzlib/src/crc32.c
   DEFINES CONFIG_SCRATCH_HEAP_SHARED
 )
 

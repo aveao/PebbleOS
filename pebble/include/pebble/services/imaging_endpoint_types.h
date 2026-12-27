@@ -42,6 +42,12 @@ typedef enum {
   ImagingFormat8BitColor = 0x01,
   /** 4-bpp palettized GColor8, up to 16 colors. */
   ImagingFormat4BitPalette = 0x02,
+  /**
+   * As @ref ImagingFormat4BitPalette, but the pixel stream is raw-DEFLATE compressed. Requesting
+   * it tells the phone the watch can inflate; the phone may still answer with the uncompressed
+   * format, and does whenever compressing wouldn't shrink the image.
+   */
+  ImagingFormat4BitPaletteDeflate = 0x03,
 } ImagingFormat;
 
 /**
@@ -124,6 +130,9 @@ typedef struct PBL_PACKED {
   //   uint8_t  format;          // ImagingFormat
   //   uint8_t  palette_count;   // palette formats only: 1..16 (0 for non-palette)
   //   uint8_t  palette[palette_count];  // GColor8 entries
+  //   uint32_t compressed_len;  // deflated formats only: bytes in the compressed stream, which
+  //                             // is what `offset` and `chunk_len` count. The pixel count implied
+  //                             // by width/height/format is what it inflates to.
 } ImagingResponseHeader;
 
 /** @} */
