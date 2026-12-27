@@ -67,6 +67,7 @@
 #include <process_management/process_manager.h>
 #include <process_state/app_state/app_state.h>
 #include <resource/resource_ids.auto.h>
+#include <shell/prefs.h>
 #include <shell/system_theme.h>
 
 PBL_LOG_MODULE_DECLARE(service_alerts, CONFIG_SERVICE_ALERTS_LOG_LEVEL);
@@ -1565,6 +1566,9 @@ static void prv_init_notification_window(bool is_modal, bool allow_dismiss_all) 
 
   SwapLayer *swap_layer = &data->swap_layer;
   swap_layer_init(swap_layer, &swap_frame);
+#ifdef CONFIG_TOUCH
+  swap_layer_set_touch_enabled(swap_layer, touch_navigation_notifications_is_enabled());
+#endif
   swap_layer_set_callbacks(swap_layer, data,
                            (SwapLayerCallbacks){
                              .get_layout_handler = prv_get_layout_handler,
