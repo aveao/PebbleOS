@@ -159,6 +159,11 @@ void touch_set_globally_enabled(bool enable);
 bool touch_navigation_menu_is_enabled(void);
 void touch_set_navigation_menu_enabled(bool enable);
 
+// Whether the notification view responds to touch navigation. Only has an effect
+// while touch navigation itself is on (see above). Defaults to on.
+bool touch_navigation_notifications_is_enabled(void);
+void touch_set_navigation_notifications_enabled(bool enable);
+
 #ifdef CONFIG_DYNAMIC_BACKLIGHT
 // Dynamic backlight: how aggressively brightness ramps with ambient light.
 // Every mode keeps the same dim floor; the mode selects the lux level at

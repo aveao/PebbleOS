@@ -469,6 +469,34 @@ static void prv_attach_and_register(FakeSwap *fs, int16_t viewport_h, int16_t co
   swap_layer_touch_register(&fs->swap);
 }
 
+// With touch turned off, a drag reaches nothing, and the re-registration done when the window
+// regains focus does not bring touch back. Turning it on again does.
+void test_swap_layer_touch__set_touch_enabled(void) {
+  prv_live_state_setup();
+  FakeSwap fs;
+  prv_attach_and_register(&fs, 168, 400, false);
+
+  swap_layer_set_touch_enabled(&fs.swap, false);
+  cl_assert(!fs.swap.touch_registered);
+  swap_layer_touch_register(&fs.swap);
+  cl_assert(!fs.swap.touch_registered);
+
+  prv_drive(TouchEvent_Touchdown, 72, 120);
+  cl_assert(!swap_layer_touch_is_gesture_target(&fs.swap));
+  prv_advance_ms(20);
+  prv_drive(TouchEvent_PositionUpdate, 72, 90);
+  prv_advance_ms(20);
+  prv_drive(TouchEvent_PositionUpdate, 72, 60);
+  prv_drive(TouchEvent_Liftoff, 0, 0);
+  cl_assert_equal_i(prv_offset(&fs), 0);
+  cl_assert_equal_i(s_interaction_count, 0);
+
+  swap_layer_set_touch_enabled(&fs.swap, true);
+  cl_assert(fs.swap.touch_registered);
+
+  swap_layer_touch_deregister(&fs.swap);
+}
+
 void test_swap_layer_touch__dispatch_pan_scrolls_and_post_liftoff_ignored(void) {
   prv_live_state_setup();
   FakeSwap fs;
